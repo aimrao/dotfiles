@@ -218,11 +218,24 @@ log "Installing media pipeline tooling"
 
 # exiftool: photo/video metadata (GPS, capture time, Blackmagic Cam clips)
 # osmium-tool: OpenStreetMap extracts for offline place lookup
-# Noto Sans CJK: Japanese text in video overlays
+# Noto Sans + CJK + other scripts: multilingual video text overlays
 sudo dnf install -y \
     perl-Image-ExifTool \
     osmium-tool \
-    google-noto-sans-cjk-fonts
+    google-noto-sans-fonts \
+    google-noto-sans-cjk-fonts \
+    google-noto-sans-arabic-fonts \
+    google-noto-sans-armenian-fonts \
+    google-noto-sans-bengali-fonts \
+    google-noto-sans-devanagari-fonts \
+    google-noto-sans-georgian-fonts \
+    google-noto-sans-hebrew-fonts \
+    google-noto-sans-khmer-fonts \
+    google-noto-sans-lao-fonts \
+    google-noto-sans-myanmar-fonts \
+    google-noto-sans-sinhala-fonts \
+    google-noto-sans-tamil-fonts \
+    google-noto-sans-thai-fonts
 
 # -------------------------------------------------------------------
 # Flatpak / Flathub
@@ -606,11 +619,21 @@ for filter in zscale libplacebo lut3d; do
     fi
 done
 
-CJK_FONTS="$(fc-list :lang=ja family 2>/dev/null || true)"
-if grep -qi "Noto Sans CJK" <<<"$CJK_FONTS"; then
-    echo "OK  Noto Sans CJK font"
-else
-    echo "BAD Noto Sans CJK font"
+# fontconfig language codes; each should be covered by a "Noto Sans" family.
+NOTO_COVERED=()
+NOTO_MISSING=()
+for lang in en ru el vi ja ko zh-cn ar hy bn hi ka he km lo my si ta th; do
+    NOTO_FAMILIES="$(fc-list ":lang=$lang" family 2>/dev/null || true)"
+    if grep -qi "Noto Sans" <<<"$NOTO_FAMILIES"; then
+        NOTO_COVERED+=("$lang")
+    else
+        NOTO_MISSING+=("$lang")
+    fi
+done
+
+echo "OK  Noto Sans fonts cover: ${NOTO_COVERED[*]:-none}"
+if [[ "${#NOTO_MISSING[@]}" -gt 0 ]]; then
+    echo "BAD Noto Sans fonts missing: ${NOTO_MISSING[*]}"
 fi
 
 echo

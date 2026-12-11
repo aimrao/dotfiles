@@ -10,7 +10,7 @@ Personal Fedora Linux workstation configuration (with a lighter macOS variant).
 - Alacritty
 - Git configuration
 - Local AI: llama.cpp (Vulkan) router with Qwen vision models, Open WebUI, Claude Code
-- Media tooling: full FFmpeg, VAAPI H.264/HEVC encode, ExifTool, osmium, CJK fonts, uv
+- Media tooling: full FFmpeg, VAAPI H.264/HEVC encode, ExifTool, osmium, multilingual Noto fonts, uv
 - Dolby Digital 5.1 PipeWire/ALSA setup
 - systemd user services
 
@@ -158,7 +158,13 @@ Installed by `bootstrap/fedora.sh` for the photo/video pipeline:
   `zscale`, `libplacebo`, `lut3d`.
 - `mesa-va-drivers-freeworld`: VAAPI H.264/HEVC encode on the Radeon GPU
   (`h264_vaapi`, `hevc_vaapi`); check with `vainfo`.
-- `perl-Image-ExifTool`, `libva-utils`, `osmium-tool`,
-  `google-noto-sans-cjk-fonts`, `uv`.
+- `perl-Image-ExifTool`, `libva-utils`, `osmium-tool`, `uv`.
+- Noto Sans fonts for multilingual video text overlays:
+  `google-noto-sans-fonts` (Latin, Greek, Cyrillic, Vietnamese),
+  `google-noto-sans-cjk-fonts` (Chinese, Japanese, Korean) and the
+  `google-noto-sans-<script>-fonts` packages for Arabic, Armenian, Bengali,
+  Devanagari, Georgian, Hebrew, Khmer, Lao, Myanmar, Sinhala, Tamil and Thai.
+  Other scripts follow the same naming (`dnf search google-noto-sans`).
 
-The bootstrap verification step prints which encoders and filters are available.
+The bootstrap verification step prints which encoders, filters and font
+languages are available.
