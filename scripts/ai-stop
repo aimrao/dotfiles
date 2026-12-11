@@ -1,8 +1,60 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-AI_DIR="$HOME/AI"
+AI_DIR="${AI_DIR:-$HOME/AI}"
+MODELS_DIR="$AI_DIR/models"
+PID_FILE="$AI_DIR/llama-server.pid"
 WEBUI_CONTAINER="local-ai-webui"
+
+# The router needs up to its preset stop-timeout (10s by default) to shut its
+# model instances down before it exits itself.
+ROUTER_TIMEOUT=30
+CHILD_TIMEOUT=10
+
+is_llama_server() {
+    [[ "$1" =~ ^[0-9]+$ ]] && [[ "$(ps -o comm= -p "$1" 2>/dev/null)" == "llama-server" ]]
+}
+
+# Routers (started with --models-dir/--models-preset) and the model instances
+# they spawn (their --model points into MODELS_DIR), for the current user only.
+find_llama_pids() {
+    local models_re
+    models_re="$(printf '%s' "$MODELS_DIR" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
+    pgrep -u "$(id -u)" -f -- "^[^ ]*llama-server .*(--models-(dir|preset) |${models_re}/)" || true
+}
+
+# Send SIGTERM, wait up to TIMEOUT seconds, then SIGKILL whatever is left.
+# Only PIDs that still belong to a llama-server process are signalled.
+terminate() {
+    local timeout="$1"
+    shift
+    local pids=() alive=() pid i
+
+    for pid in "$@"; do
+        if is_llama_server "$pid"; then
+            pids+=("$pid")
+        fi
+    done
+
+    [[ "${#pids[@]}" -gt 0 ]] || return 0
+
+    kill -TERM "${pids[@]}" 2>/dev/null || true
+
+    for ((i = 0; i < timeout; i++)); do
+        alive=()
+        for pid in "${pids[@]}"; do
+            if is_llama_server "$pid"; then
+                alive+=("$pid")
+            fi
+        done
+
+        [[ "${#alive[@]}" -gt 0 ]] || return 0
+        sleep 1
+    done
+
+    echo "    Force-killing: ${alive[*]}"
+    kill -KILL "${alive[@]}" 2>/dev/null || true
+}
 
 echo "==> Stopping Open WebUI..."
 
@@ -12,25 +64,45 @@ fi
 
 echo "==> Stopping llama-server..."
 
-if [[ -f "$AI_DIR/llama-server.pid" ]]; then
-    PID="$(cat "$AI_DIR/llama-server.pid")"
-
-    if kill -0 "$PID" 2>/dev/null; then
-        kill "$PID"
-
-        for i in {1..30}; do
-            if ! kill -0 "$PID" 2>/dev/null; then
-                break
-            fi
-            sleep 1
-        done
+ROUTER_PID=""
+if [[ -f "$PID_FILE" ]]; then
+    ROUTER_PID="$(<"$PID_FILE")"
+    if ! is_llama_server "$ROUTER_PID"; then
+        ROUTER_PID=""
     fi
-
-    rm -f "$AI_DIR/llama-server.pid"
 fi
 
-# Safety net in case the PID file was stale.
-pkill -f "llama-server.*Qwen3.6-35B-A3B-Q4_K_M.gguf" 2>/dev/null || true
+if [[ -n "$ROUTER_PID" ]]; then
+    # Remember the model instances before the router goes away and they get
+    # reparented.
+    mapfile -t CHILD_PIDS < <(pgrep -P "$ROUTER_PID" || true)
+    ROUTER_PGID="$(ps -o pgid= -p "$ROUTER_PID" | tr -d ' ')"
+
+    echo "    Router pid $ROUTER_PID, model instances: ${CHILD_PIDS[*]:-none}"
+    terminate "$ROUTER_TIMEOUT" "$ROUTER_PID"
+
+    # ai-start runs the router under setsid, so it leads its own process group.
+    if [[ "$ROUTER_PGID" == "$ROUTER_PID" ]]; then
+        kill -TERM -- "-$ROUTER_PGID" 2>/dev/null || true
+    fi
+
+    terminate "$CHILD_TIMEOUT" "${CHILD_PIDS[@]}"
+fi
+
+rm -f "$PID_FILE"
+
+# Safety net: stale PID file, or a router started outside ai-start.
+mapfile -t LEFTOVER_PIDS < <(find_llama_pids)
+if [[ "${#LEFTOVER_PIDS[@]}" -gt 0 ]]; then
+    echo "    Stopping leftover llama-server processes: ${LEFTOVER_PIDS[*]}"
+    terminate "$CHILD_TIMEOUT" "${LEFTOVER_PIDS[@]}"
+fi
+
+mapfile -t REMAINING_PIDS < <(find_llama_pids)
+if [[ "${#REMAINING_PIDS[@]}" -gt 0 ]]; then
+    echo "WARNING: llama-server processes are still running: ${REMAINING_PIDS[*]}"
+    exit 1
+fi
 
 echo
 echo "========================================"

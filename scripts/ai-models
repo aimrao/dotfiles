@@ -1,0 +1,282 @@
+#!/usr/bin/env bash
+# Download the GGUF files referenced by llama/presets.ini into $AI_DIR/models.
+#
+# Idempotent: a finished file is never re-downloaded, moved or modified, so an
+# existing model is left alone. Resumable: downloads go to <name>.part and
+# continue from there after an interruption. A file is renamed into place only
+# after its size and SHA-256 match the Hugging Face metadata.
+set -euo pipefail
+
+AI_DIR="${AI_DIR:-$HOME/AI}"
+MODELS_DIR="$AI_DIR/models"
+HF_ENDPOINT="${HF_ENDPOINT:-https://huggingface.co}"
+HF_ENDPOINT="${HF_ENDPOINT%/}"
+MAX_ATTEMPTS=5
+
+# group | Hugging Face repo | file in the repo | local name in MODELS_DIR
+# Local names must match the model/mmproj paths in llama/presets.ini. Both repos
+# ship their projector as mmproj-F16.gguf, so it is renamed per model.
+CATALOG=(
+    "director|unsloth/Qwen3.6-35B-A3B-GGUF|mmproj-F16.gguf|Qwen3.6-35B-A3B-mmproj-F16.gguf"
+    "tagger|unsloth/Qwen3.5-9B-GGUF|mmproj-F16.gguf|Qwen3.5-9B-mmproj-F16.gguf"
+    "tagger|unsloth/Qwen3.5-9B-GGUF|Qwen3.5-9B-UD-Q4_K_XL.gguf|Qwen3.5-9B-UD-Q4_K_XL.gguf"
+    "director|unsloth/Qwen3.6-35B-A3B-GGUF|Qwen3.6-35B-A3B-Q4_K_M.gguf|Qwen3.6-35B-A3B-Q4_K_M.gguf"
+)
+
+usage() {
+    cat <<USAGE
+Usage: ai-models [--list | --verify] [all | director | tagger]...
+
+Download the local AI models into $MODELS_DIR.
+
+  (default)   download missing files and resume partial ones
+  --list      show the local status only (no network)
+  --verify    compare existing files with the SHA-256 published on Hugging Face
+              (read-only: never deletes or re-downloads anything)
+
+Groups:
+  director    Qwen3.6-35B-A3B-Q4_K_M + vision projector (Claude Code, planner/critic)
+  tagger      Qwen3.5-9B-UD-Q4_K_XL + vision projector (fast bulk vision tagging)
+  all         both (default)
+
+Environment:
+  AI_DIR       base directory (default: ~/AI)
+  HF_TOKEN     optional Hugging Face token
+  HF_ENDPOINT  optional Hugging Face mirror (default: https://huggingface.co)
+USAGE
+}
+
+die() {
+    echo "ERROR: $*" >&2
+    exit 1
+}
+
+file_size() {
+    if [[ -f "$1" ]]; then
+        stat -c %s "$1" 2>/dev/null || stat -f %z "$1"
+    else
+        echo 0
+    fi
+}
+
+human_size() {
+    awk -v b="$1" 'BEGIN { printf "%.1f GiB", b / 1073741824 }'
+}
+
+sha256_of() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | cut -d' ' -f1
+    else
+        shasum -a 256 "$1" | cut -d' ' -f1
+    fi
+}
+
+# curl with the optional token passed via stdin config, so it never shows up
+# in the process list.
+hf_curl() {
+    if [[ -n "${HF_TOKEN:-}" ]]; then
+        printf 'header = "Authorization: Bearer %s"\n' "$HF_TOKEN" | curl --config - "$@"
+    else
+        curl "$@"
+    fi
+}
+
+# Print "<size> <sha256>" of FILE in REPO. The SHA-256 is empty for non-LFS files.
+hf_metadata() {
+    local repo="$1" file="$2" json
+
+    json="$(hf_curl -fsSL "$HF_ENDPOINT/api/models/$repo/tree/main")" || return 1
+    jq -er --arg f "$file" \
+        '.[] | select(.type == "file" and .path == $f) | "\(.lfs.size // .size) \(.lfs.oid // "")"' \
+        <<<"$json"
+}
+
+show_status() {
+    local dest="$1" name
+    name="$(basename "$dest")"
+
+    if [[ -f "$dest" ]]; then
+        printf 'OK       %-36s %s\n' "$name" "$(human_size "$(file_size "$dest")")"
+    elif [[ -f "$dest.part" ]]; then
+        printf 'PARTIAL  %-36s %s so far\n' "$name" "$(human_size "$(file_size "$dest.part")")"
+    else
+        printf 'MISSING  %-36s\n' "$name"
+    fi
+}
+
+verify_file() {
+    local repo="$1" file="$2" dest="$3" name meta size sha
+    name="$(basename "$dest")"
+
+    if [[ ! -f "$dest" ]]; then
+        printf 'MISSING  %s\n' "$name"
+        return 1
+    fi
+
+    if ! meta="$(hf_metadata "$repo" "$file")"; then
+        printf 'UNKNOWN  %s (no metadata for %s in %s)\n' "$name" "$file" "$repo"
+        return 1
+    fi
+    size="${meta%% *}"
+    sha="${meta#* }"
+
+    if [[ "$(file_size "$dest")" -ne "$size" ]]; then
+        printf 'DIFFERS  %s: size differs from %s/%s (left untouched)\n' "$name" "$repo" "$file"
+        return 1
+    fi
+
+    if [[ -z "$sha" ]]; then
+        printf 'OK       %s (size only, no SHA-256 published)\n' "$name"
+        return 0
+    fi
+
+    printf 'CHECK    %s...\n' "$name"
+    if [[ "$(sha256_of "$dest")" != "$sha" ]]; then
+        printf 'DIFFERS  %s: SHA-256 differs from %s/%s (left untouched)\n' "$name" "$repo" "$file"
+        return 1
+    fi
+
+    printf 'OK       %s\n' "$name"
+}
+
+download_file() {
+    local repo="$1" file="$2" dest="$3"
+    local part="$dest.part" name meta size sha have avail_kb attempt url
+    name="$(basename "$dest")"
+
+    if [[ -f "$dest" ]]; then
+        printf 'OK       %s (present, left untouched)\n' "$name"
+        return 0
+    fi
+
+    meta="$(hf_metadata "$repo" "$file")" ||
+        die "could not find $file in $repo on $HF_ENDPOINT. Download it manually to $dest"
+    size="${meta%% *}"
+    sha="${meta#* }"
+
+    have="$(file_size "$part")"
+    if [[ "$have" -gt "$size" ]]; then
+        echo "         discarding oversized partial file $part"
+        rm -f "$part"
+        have=0
+    fi
+
+    avail_kb="$(df -Pk "$MODELS_DIR" | awk 'NR == 2 { print $4 }')"
+    if [[ $((avail_kb * 1024)) -lt $((size - have)) ]]; then
+        die "not enough free space in $MODELS_DIR for $name: need $(human_size $((size - have)))"
+    fi
+
+    printf 'GET      %s <- %s/%s (%s)\n' "$name" "$repo" "$file" "$(human_size "$size")"
+    url="$HF_ENDPOINT/$repo/resolve/main/$file"
+
+    for ((attempt = 1; attempt <= MAX_ATTEMPTS; attempt++)); do
+        if [[ "$(file_size "$part")" -ge "$size" ]]; then
+            break
+        fi
+
+        if hf_curl --fail --location --continue-at - --progress-bar --output "$part" "$url"; then
+            break
+        fi
+
+        if [[ "$attempt" -lt "$MAX_ATTEMPTS" ]]; then
+            echo "         download interrupted (attempt $attempt/$MAX_ATTEMPTS), retrying in 5s..."
+            sleep 5
+        fi
+    done
+
+    have="$(file_size "$part")"
+    if [[ "$have" -ne "$size" ]]; then
+        die "incomplete download of $name ($have of $size bytes). Run ai-models again to resume."
+    fi
+
+    if [[ -n "$sha" ]]; then
+        echo "         verifying SHA-256..."
+        if [[ "$(sha256_of "$part")" != "$sha" ]]; then
+            rm -f "$part"
+            die "SHA-256 mismatch for $name. Removed the partial file; run ai-models again."
+        fi
+    fi
+
+    mv -f "$part" "$dest"
+    printf 'OK       %s\n' "$name"
+}
+
+MODE="download"
+GROUPS_SELECTED=""
+
+for arg in "$@"; do
+    case "$arg" in
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        --list)
+            MODE="list"
+            ;;
+        --verify)
+            MODE="verify"
+            ;;
+        all)
+            GROUPS_SELECTED+=" director tagger"
+            ;;
+        director | tagger)
+            GROUPS_SELECTED+=" $arg"
+            ;;
+        *)
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+if [[ -z "$GROUPS_SELECTED" ]]; then
+    GROUPS_SELECTED=" director tagger"
+fi
+
+if [[ "$MODE" != "list" ]]; then
+    for cmd in curl jq; do
+        command -v "$cmd" >/dev/null 2>&1 || die "'$cmd' is required"
+    done
+fi
+
+if [[ "$MODE" == "download" ]]; then
+    mkdir -p "$MODELS_DIR"
+
+    if command -v flock >/dev/null 2>&1; then
+        exec 9>"$MODELS_DIR/.ai-models.lock"
+        flock -n 9 || die "another ai-models run is already in progress"
+    fi
+fi
+
+echo "==> Models directory: $MODELS_DIR"
+
+FAILURES=0
+
+for entry in "${CATALOG[@]}"; do
+    IFS='|' read -r group repo file name <<<"$entry"
+
+    if [[ "$GROUPS_SELECTED " != *" $group "* ]]; then
+        continue
+    fi
+
+    dest="$MODELS_DIR/$name"
+
+    case "$MODE" in
+        list)
+            show_status "$dest"
+            ;;
+        verify)
+            verify_file "$repo" "$file" "$dest" || FAILURES=$((FAILURES + 1))
+            ;;
+        download)
+            download_file "$repo" "$file" "$dest"
+            ;;
+    esac
+done
+
+if [[ "$MODE" == "download" ]]; then
+    echo
+    echo "Done. Run ai-start to (re)load the presets."
+fi
+
+[[ "$FAILURES" -eq 0 ]]

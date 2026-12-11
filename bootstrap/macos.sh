@@ -216,6 +216,12 @@ if [[ -f "$DOTFILES/scripts/ai-stop" ]]; then
         "$HOME/.local/bin/ai-stop"
 fi
 
+if [[ -f "$DOTFILES/scripts/ai-models" ]]; then
+    link_from_dotfiles \
+        "$DOTFILES/scripts/ai-models" \
+        "$HOME/.local/bin/ai-models"
+fi
+
 if [[ -f "$DOTFILES/scripts/claude-local" ]]; then
     link_from_dotfiles \
         "$DOTFILES/scripts/claude-local" \
@@ -296,6 +302,7 @@ for target in \
     "$HOME/.config/nvim" \
     "$HOME/.local/bin/ai-start" \
     "$HOME/.local/bin/ai-stop" \
+    "$HOME/.local/bin/ai-models" \
     "$HOME/.local/bin/claude-local"; do
     if [[ -L "$target" ]]; then
         printf "OK  %-40s -> %s\n" \

@@ -5,13 +5,120 @@ SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 SCRIPT_DIR="$(cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)"
 DOTFILES="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 
-AI_DIR="$HOME/AI"
+AI_DIR="${AI_DIR:-$HOME/AI}"
 MODELS_DIR="$AI_DIR/models"
 LLAMA_SERVER="$HOME/.local/bin/llama-server"
+PRESET_TEMPLATE="$DOTFILES/llama/presets.ini"
+PRESET_FILE="$AI_DIR/llama-presets.ini"
+PID_FILE="$AI_DIR/llama-server.pid"
+LOG_FILE="$AI_DIR/llama-server.log"
 WEBUI_CONTAINER="local-ai-webui"
 
 LLAMA_PORT=8081
 WEBUI_PORT=3000
+MODELS_MAX=1
+
+# Filled in by render_presets, used for the summary banner.
+PRESET_SUMMARY=""
+
+# Render the preset template with absolute paths. Sections whose model file is
+# missing are dropped and missing mmproj files are commented out, so the router
+# never advertises a model it cannot load.
+render_presets() {
+    local src="$1" dst="$2"
+    local line key value section="" keep=1 block="" rendered="" ctx="" slots="" vision=""
+
+    finish_section() {
+        if [[ -n "$section" && "$section" != "*" && "$keep" -eq 1 ]]; then
+            PRESET_SUMMARY+="$(printf '    %-28s ctx %-6s slots %-2s %s' \
+                "$section" "${ctx:-auto}" "${slots:-auto}" "${vision:-text only}")"$'\n'
+        fi
+        if [[ "$keep" -eq 1 ]]; then
+            rendered+="$block"
+        fi
+        block=""
+        keep=1
+        ctx=""
+        slots=""
+        vision=""
+    }
+
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        if [[ "$line" =~ ^[[:space:]]*[\;#] ]]; then
+            block+="$line"$'\n'
+            continue
+        fi
+
+        line="${line//@MODELS_DIR@/"$MODELS_DIR"}"
+        line="${line//@DOTFILES@/"$DOTFILES"}"
+
+        if [[ "$line" =~ ^[[:space:]]*\[(.+)\][[:space:]]*$ ]]; then
+            finish_section
+            section="${BASH_REMATCH[1]}"
+        elif [[ "$line" =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_.-]*)[[:space:]]*=[[:space:]]*(.*[^[:space:]])[[:space:]]*$ ]]; then
+            key="${BASH_REMATCH[1]}"
+            value="${BASH_REMATCH[2]}"
+
+            if [[ "$value" == *[\;#]* ]]; then
+                echo "ERROR: '$key' in [$section] contains ';' or '#', which llama-server presets cannot express:" >&2
+                echo "  $value" >&2
+                return 1
+            fi
+
+            case "$key" in
+                model)
+                    if [[ ! -f "$value" ]]; then
+                        echo "    SKIP   [$section] model not found: $value" >&2
+                        keep=0
+                    fi
+                    ;;
+                mmproj)
+                    if [[ -f "$value" ]]; then
+                        vision="vision"
+                    else
+                        if [[ "$keep" -eq 1 ]]; then
+                            echo "    WARN   [$section] vision disabled, mmproj not found: $value" >&2
+                        fi
+                        line="; mmproj disabled, file missing (run ai-models): $value"
+                    fi
+                    ;;
+                chat-template-file)
+                    if [[ ! -f "$value" ]]; then
+                        echo "ERROR: chat template for [$section] not found: $value" >&2
+                        return 1
+                    fi
+                    ;;
+                ctx-size)
+                    ctx="$value"
+                    ;;
+                parallel)
+                    slots="$value"
+                    ;;
+            esac
+        fi
+
+        block+="$line"$'\n'
+    done <"$src"
+    finish_section
+
+    printf '%s' "$rendered" >"$dst.tmp"
+    mv -f "$dst.tmp" "$dst"
+}
+
+router_pid() {
+    local pid
+
+    if [[ -f "$PID_FILE" ]]; then
+        pid="$(<"$PID_FILE")"
+        if [[ "$pid" =~ ^[0-9]+$ ]] && [[ "$(ps -o comm= -p "$pid" 2>/dev/null)" == "llama-server" ]]; then
+            echo "$pid"
+            return 0
+        fi
+    fi
+
+    # Router started outside ai-start, or by an older version without a PID file.
+    pgrep -u "$(id -u)" -f -- '^[^ ]*llama-server .*--models-(dir|preset) ' | head -n1
+}
 
 echo "==> Checking models directory..."
 if [[ ! -d "$MODELS_DIR" ]]; then
@@ -23,11 +130,9 @@ fi
 if ! compgen -G "$MODELS_DIR/*.gguf" >/dev/null; then
     echo "ERROR: No GGUF models found in:"
     echo "  $MODELS_DIR"
+    echo "Download them with: ai-models"
     exit 1
 fi
-
-echo "==> Models available:"
-find "$MODELS_DIR" -maxdepth 1 -type f -name '*.gguf' -printf '    %f\n'
 
 echo "==> Checking llama-server..."
 if [[ ! -x "$LLAMA_SERVER" ]]; then
@@ -36,30 +141,57 @@ if [[ ! -x "$LLAMA_SERVER" ]]; then
     exit 1
 fi
 
+echo "==> Rendering model presets..."
+if [[ ! -f "$PRESET_TEMPLATE" ]]; then
+    echo "ERROR: Preset template not found:"
+    echo "  $PRESET_TEMPLATE"
+    exit 1
+fi
+
+PREVIOUS_PRESET=""
+if [[ -f "$PRESET_FILE" ]]; then
+    PREVIOUS_PRESET="$(<"$PRESET_FILE")"
+fi
+
+render_presets "$PRESET_TEMPLATE" "$PRESET_FILE"
+echo "    $PRESET_FILE"
+
 echo "==> Starting llama-server router..."
 
-if ! pgrep -f "llama-server.*--models-dir" >/dev/null; then
-    nohup "$LLAMA_SERVER" \
+ROUTER_PID="$(router_pid || true)"
+
+if [[ -z "$ROUTER_PID" ]]; then
+    # Only router-level flags go here: CLI args override every preset section.
+    # setsid gives the router its own process group so ai-stop can also reach
+    # the per-model child processes it spawns.
+    launcher=()
+    if command -v setsid >/dev/null 2>&1; then
+        launcher=(setsid)
+    fi
+
+    rm -f "$PID_FILE"
+
+    "${launcher[@]}" bash -c 'echo "$$" >"$1"; shift; exec "$@"' _ "$PID_FILE" \
+        "$LLAMA_SERVER" \
         --models-dir "$MODELS_DIR" \
-        --models-max 1 \
-        --parallel 1 \
+        --models-preset "$PRESET_FILE" \
+        --models-max "$MODELS_MAX" \
         --host 0.0.0.0 \
         --port "$LLAMA_PORT" \
-        -ngl auto \
-        --flash-attn on \
-        -ctk q4_0 \
-        -ctv q4_0 \
-        --load-mode none \
-        -ub 2048 \
-        -c 65536 \
         --metrics \
-        --jinja \
-        --chat-template-file "$DOTFILES/llama/templates/qwen3.6-35b-a3b-claude-code.jinja" \
-        >"$AI_DIR/llama-server.log" 2>&1 &
-
-    echo $! >"$AI_DIR/llama-server.pid"
+        </dev/null >"$LOG_FILE" 2>&1 &
 else
-    echo "    llama-server router already running."
+    echo "    llama-server router already running (pid $ROUTER_PID)."
+
+    ROUTER_CMDLINE="$(tr '\0' ' ' <"/proc/$ROUTER_PID/cmdline" 2>/dev/null || true)"
+
+    if [[ "$ROUTER_CMDLINE" != *"--models-preset $PRESET_FILE "* ]]; then
+        echo "    WARNING: the running router was not started with $PRESET_FILE."
+        echo "             Restart it to apply per-model presets: ai-stop && ai-start"
+    elif [[ "$(<"$PRESET_FILE")" != "$PREVIOUS_PRESET" ]]; then
+        echo "    Presets changed, reloading the model list..."
+        curl -sf "http://127.0.0.1:${LLAMA_PORT}/models?reload=1" >/dev/null || true
+    fi
 fi
 
 echo "==> Waiting for llama-server..."
@@ -70,18 +202,36 @@ for i in {1..120}; do
         break
     fi
 
+    # Fail fast if the router we just launched exited (e.g. a preset key that
+    # this llama.cpp build does not know).
+    if [[ -z "$ROUTER_PID" && "$i" -gt 1 && -f "$PID_FILE" ]] &&
+        ! kill -0 "$(<"$PID_FILE")" 2>/dev/null; then
+        echo "ERROR: llama-server exited during startup."
+        echo
+        tail -50 "$LOG_FILE"
+        exit 1
+    fi
+
     if [[ "$i" -eq 120 ]]; then
         echo "ERROR: llama-server failed to start."
         echo
-        tail -50 "$AI_DIR/llama-server.log"
+        tail -50 "$LOG_FILE"
         exit 1
     fi
 
     sleep 1
 done
 
-echo "==> Available models from llama-server:"
-curl -s "http://127.0.0.1:${LLAMA_PORT}/v1/models" | jq -r '.data[].id' 2>/dev/null || true
+echo "==> Models served by llama-server:"
+curl -sf "http://127.0.0.1:${LLAMA_PORT}/models" |
+    jq -r '.data[]
+        | [ .id,
+            (if ((.architecture.input_modalities // []) | any(. == "image")) then "vision" else "text" end),
+            (.status.value // "unknown") ]
+        | @tsv' 2>/dev/null |
+    while IFS=$'\t' read -r id modality status; do
+        printf '    %-28s %-7s %s\n' "$id" "$modality" "$status"
+    done || true
 
 echo "==> Starting Open WebUI..."
 
@@ -108,9 +258,11 @@ for i in {1..60}; do
         echo "========================================"
         echo " Local AI is ready"
         echo " Open WebUI: http://127.0.0.1:${WEBUI_PORT}"
-        echo " Models:     $MODELS_DIR"
-        echo " Context:    32768"
-        echo " Max loaded: 1 model"
+        echo " API:        http://127.0.0.1:${LLAMA_PORT}/v1 (key: local-ai)"
+        echo " Presets:    $PRESET_FILE"
+        echo " Max loaded: ${MODELS_MAX} model (others unload on demand)"
+        echo " Models:"
+        printf '%s' "$PRESET_SUMMARY"
         echo "========================================"
         exit 0
     fi

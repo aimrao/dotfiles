@@ -147,6 +147,7 @@ sudo dnf install -y \
     python3 \
     python3-pip \
     python3-devel \
+    uv \
     golang \
     neovim \
     alacritty \
@@ -177,18 +178,51 @@ sudo dnf install -y \
 # Multimedia
 # -------------------------------------------------------------------
 
+log "Installing full FFmpeg from RPM Fusion"
+
+# Fedora ships ffmpeg-free (no libx264/libx265). RPM Fusion's ffmpeg is the full
+# build and replaces the *-free libraries, so libavcodec-freeworld is not needed.
+if rpm -q ffmpeg-free >/dev/null 2>&1; then
+    sudo dnf swap -y ffmpeg-free ffmpeg --allowerasing
+fi
+
+sudo dnf install -y --allowerasing ffmpeg
+
+log "Enabling VAAPI H.264/HEVC encode (mesa-va-drivers-freeworld)"
+
+# Fedora's mesa VA driver has H.264/HEVC disabled; the RPM Fusion build enables them.
+if ! rpm -q mesa-va-drivers-freeworld >/dev/null 2>&1; then
+    if rpm -q mesa-va-drivers >/dev/null 2>&1; then
+        sudo dnf swap -y mesa-va-drivers mesa-va-drivers-freeworld
+    else
+        sudo dnf install -y mesa-va-drivers-freeworld
+    fi
+fi
+
 log "Installing multimedia / audio packages"
 
 sudo dnf install -y \
-    ffmpeg \
-    libavcodec-freeworld \
+    libva-utils \
     alsa-utils \
-    alsa-plugins \
     alsa-plugins-a52 \
     pipewire \
     pipewire-alsa \
     pipewire-pulseaudio \
     wireplumber
+
+# -------------------------------------------------------------------
+# Media pipeline tooling
+# -------------------------------------------------------------------
+
+log "Installing media pipeline tooling"
+
+# exiftool: photo/video metadata (GPS, capture time, Blackmagic Cam clips)
+# osmium-tool: OpenStreetMap extracts for offline place lookup
+# Noto Sans CJK: Japanese text in video overlays
+sudo dnf install -y \
+    perl-Image-ExifTool \
+    osmium-tool \
+    google-noto-sans-cjk-fonts
 
 # -------------------------------------------------------------------
 # Flatpak / Flathub
@@ -414,6 +448,10 @@ if [[ -f "$DOTFILES/scripts/ai-stop" ]]; then
 fi
 
 link_from_dotfiles \
+    "$DOTFILES/scripts/ai-models" \
+    "$HOME/.local/bin/ai-models"
+
+link_from_dotfiles \
     "$DOTFILES/scripts/claude-local" \
     "$HOME/.local/bin/claude-local"
 
@@ -454,6 +492,7 @@ fi
 # -------------------------------------------------------------------
 
 QWEN_TEMPLATE="$DOTFILES/llama/templates/qwen3.6-35b-a3b-claude-code.jinja"
+LLAMA_PRESETS="$DOTFILES/llama/presets.ini"
 
 if [[ ! -f "$QWEN_TEMPLATE" ]]; then
     echo "Missing Qwen Claude Code chat template:"
@@ -461,8 +500,15 @@ if [[ ! -f "$QWEN_TEMPLATE" ]]; then
     exit 1
 fi
 
+if [[ ! -f "$LLAMA_PRESETS" ]]; then
+    echo "Missing llama-server model presets:"
+    echo "  $LLAMA_PRESETS"
+    exit 1
+fi
+
 chmod +x \
     "$DOTFILES/scripts/ai-start" \
+    "$DOTFILES/scripts/ai-models" \
     "$DOTFILES/scripts/claude-local"
 
 if [[ -f "$DOTFILES/scripts/ai-stop" ]]; then
@@ -525,6 +571,58 @@ else
 fi
 
 echo
+echo "Media tooling:"
+echo "--------------"
+
+printf "FFmpeg:     "
+ffmpeg -hide_banner -version | head -n1
+
+printf "ExifTool:   "
+exiftool -ver
+
+printf "osmium:     "
+osmium --version | head -n1
+
+printf "uv:         "
+uv --version
+
+# Capture first: grep -q on a pipe races with pipefail.
+FFMPEG_ENCODERS="$(ffmpeg -hide_banner -encoders 2>/dev/null || true)"
+FFMPEG_FILTERS="$(ffmpeg -hide_banner -filters 2>/dev/null || true)"
+
+for encoder in libx264 libx265 h264_vaapi hevc_vaapi; do
+    if grep -qw "$encoder" <<<"$FFMPEG_ENCODERS"; then
+        printf "OK  ffmpeg encoder %s\n" "$encoder"
+    else
+        printf "BAD ffmpeg encoder %s\n" "$encoder"
+    fi
+done
+
+for filter in zscale libplacebo lut3d; do
+    if grep -qw "$filter" <<<"$FFMPEG_FILTERS"; then
+        printf "OK  ffmpeg filter  %s\n" "$filter"
+    else
+        printf "BAD ffmpeg filter  %s\n" "$filter"
+    fi
+done
+
+CJK_FONTS="$(fc-list :lang=ja family 2>/dev/null || true)"
+if grep -qi "Noto Sans CJK" <<<"$CJK_FONTS"; then
+    echo "OK  Noto Sans CJK font"
+else
+    echo "BAD Noto Sans CJK font"
+fi
+
+echo
+echo "VAAPI encode entrypoints (expect H264 and HEVC):"
+VAINFO_OUTPUT="$(vainfo 2>/dev/null || true)"
+if grep -E 'VAProfile(H264|HEVC).*VAEntrypointEncSlice' <<<"$VAINFO_OUTPUT"; then
+    :
+else
+    echo "  none (check mesa-va-drivers-freeworld and that you are on the AMD GPU session)"
+fi
+
+echo
 echo "Dotfile links:"
 echo "-------------"
 
@@ -536,6 +634,8 @@ for target in \
     "$HOME/.config/nvim" \
     "$HOME/.claude/settings.json" \
     "$HOME/.local/bin/ai-start" \
+    "$HOME/.local/bin/ai-stop" \
+    "$HOME/.local/bin/ai-models" \
     "$HOME/.local/bin/claude-local"; do
     if [[ -L "$target" ]]; then
         printf "OK  %-40s -> %s\n" \
@@ -550,6 +650,11 @@ echo
 echo "Qwen Claude Code template:"
 echo "--------------------------"
 echo "  $QWEN_TEMPLATE"
+
+echo
+echo "llama-server model presets:"
+echo "---------------------------"
+echo "  $LLAMA_PRESETS"
 
 echo
 echo "=============================================="
@@ -567,15 +672,18 @@ echo "       llama-cli --list-devices"
 echo "       clinfo -l"
 echo "       nvim --version"
 echo "       podman --version"
+echo "       vainfo"
 echo
-echo "  4. Start local AI:"
+echo "  4. Download the local models (resumable, skips existing files):"
+echo "       ai-models"
+echo
+echo "  5. Start local AI:"
 echo "       ai-start"
 echo
-echo "  5. Test local Claude Code:"
+echo "  6. Test local Claude Code:"
 echo "       claude-local -p 'Reply with exactly: LOCAL QWEN OK'"
 echo
-echo "Models are intentionally not downloaded."
-echo "Place GGUF models under:"
+echo "Models are not downloaded by this script; ai-models puts them under:"
 echo "  $HOME/AI/models"
 echo
 echo "DaVinci Resolve is intentionally not installed by this script."
