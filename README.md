@@ -44,10 +44,15 @@ Both models accept images and cap each image at 1024 tokens (about one
 megapixel). Only one model is loaded at a time (`--models-max 1`), and
 requesting the other model unloads the current one.
 
-Sources: [`unsloth/Qwen3.6-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF)
-and [`unsloth/Qwen3.5-9B-GGUF`](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF).
-Both repos name their projector `mmproj-F16.gguf`, so `ai-models` renames it per
-model.
+Sources:
+[`lmstudio-community/Qwen3.6-35B-A3B-GGUF`](https://huggingface.co/lmstudio-community/Qwen3.6-35B-A3B-GGUF)
+for the 35B Q4_K_M weights,
+[`unsloth/Qwen3.6-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF)
+for its projector, and
+[`unsloth/Qwen3.5-9B-GGUF`](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF)
+for the 9B weights and projector. Projectors do not depend on the text quant.
+Both unsloth repos name their projector `mmproj-F16.gguf`, so `ai-models`
+renames it per model.
 
 ### Commands
 

@@ -14,13 +14,15 @@ HF_ENDPOINT="${HF_ENDPOINT%/}"
 MAX_ATTEMPTS=5
 
 # group | Hugging Face repo | file in the repo | local name in MODELS_DIR
-# Local names must match the model/mmproj paths in llama/presets.ini. Both repos
-# ship their projector as mmproj-F16.gguf, so it is renamed per model.
+# Local names must match the model/mmproj paths in llama/presets.ini. Both unsloth
+# repos ship their projector as mmproj-F16.gguf, so it is renamed per model.
+# Projectors do not depend on the text quant, so the director's comes from unsloth
+# while its Q4_K_M weights come from lmstudio-community (unsloth only has UD-Q4_K_M).
 CATALOG=(
     "director|unsloth/Qwen3.6-35B-A3B-GGUF|mmproj-F16.gguf|Qwen3.6-35B-A3B-mmproj-F16.gguf"
     "tagger|unsloth/Qwen3.5-9B-GGUF|mmproj-F16.gguf|Qwen3.5-9B-mmproj-F16.gguf"
     "tagger|unsloth/Qwen3.5-9B-GGUF|Qwen3.5-9B-UD-Q4_K_XL.gguf|Qwen3.5-9B-UD-Q4_K_XL.gguf"
-    "director|unsloth/Qwen3.6-35B-A3B-GGUF|Qwen3.6-35B-A3B-Q4_K_M.gguf|Qwen3.6-35B-A3B-Q4_K_M.gguf"
+    "director|lmstudio-community/Qwen3.6-35B-A3B-GGUF|Qwen3.6-35B-A3B-Q4_K_M.gguf|Qwen3.6-35B-A3B-Q4_K_M.gguf"
 )
 
 usage() {
