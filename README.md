@@ -14,8 +14,7 @@ RDNA4), Ryzen 7 5800X3D and 32 GB RAM.
   Open WebUI and Claude Code
 - Media tooling (Fedora): full FFmpeg, VAAPI H.264/HEVC encode, ExifTool,
   osmium, multilingual Noto fonts, uv
-- Dolby Digital 5.1 over TOSLINK via PipeWire/ALSA, run by a systemd user
-  service (Fedora)
+- DolbyLive 5.1 over optical S/PDIF (Fedora x86_64)
 
 ## Installation
 
@@ -40,7 +39,7 @@ re-run.
 - Clones llama.cpp into `~/src/llama.cpp`, builds it from `master` with Vulkan,
   and links `llama-server`, `llama-cli` and `llama-bench` into `~/.local/bin`.
 - Makes Zsh the login shell, links the dotfiles (table below) and enables the
-  `dolby51` user service.
+  `dolbylive` user service.
 - Ends with a verification report: tool versions, GPU devices, FFmpeg
   encoders/filters, VAAPI entrypoints, font coverage and links.
 - Does not download models (use `ai-models`) or install DaVinci Resolve.
@@ -68,8 +67,7 @@ is first moved to `<target>.backup.<timestamp>`.
 | `nvim/`                             | `~/.config/nvim`                       | Fedora, macOS |
 | `scripts/ai-start`, `ai-stop`, `ai-models`, `claude-local` | `~/.local/bin/`   | Fedora, macOS |
 | `claude/settings.json`              | `~/.claude/settings.json`              | Fedora        |
-| `scripts/dolby51-pipewire.sh`       | `~/.local/bin/dolby51-pipewire.sh`     | Fedora        |
-| `systemd/user/dolby51.service`      | `~/.config/systemd/user/dolby51.service` | Fedora      |
+| `dolbylive/config` | `~/.config/dolbylive/config` (initial copy) | Fedora |
 
 `llama/presets.ini` and `llama/templates/` are not linked; `ai-start` reads
 them from the clone. `.zshrc` puts `~/.local/bin` on `PATH`.
@@ -260,20 +258,20 @@ Installed by `bootstrap/fedora.sh` for the photo/video pipeline:
 The bootstrap verification step prints which encoders, filters and font
 languages are available.
 
-## Dolby Digital 5.1 audio
+## DolbyLive audio
 
-Fedora only. `systemd/user/dolby51.service` runs
-`~/.local/bin/dolby51-pipewire.sh` at login. The script:
+Run `bash bootstrap/dolbylive.sh` separately or use the Fedora bootstrap.
+The helper verifies the SHA-256 of the [DolbyLive 1.0.0 release](https://github.com/aimrao/DolbyLive/releases/tag/v1.0.0)
+and uses its installer to create the systemd user service. Existing installations
+and settings are preserved. New installs use AC-3 5.1 and this desktop's onboard
+optical output. Select the DolbyLive output in desktop sound settings.
 
-1. Finds the onboard ALSA card named `Generic` (HD-Audio), waiting up to 30 s.
-2. Writes `~/.asoundrc` (overwriting it) with a `dolby51` PCM that encodes to
-   AC-3 through the `a52` plugin on that card's device 1 (S/PDIF / TOSLINK).
-3. Loads a PipeWire sink `dolby51`, shown as "Dolby Digital 5.1 (TOSLINK)",
-   and makes it the default output.
+On another machine, enable the digital stereo profile and replace the target
+with the physical IEC958 sink name from the first command below.
 
 ```bash
-systemctl --user status dolby51.service    # check the last run
-systemctl --user restart dolby51.service   # recreate the sink
+pactl list short sinks
+dolbylive set target alsa_output.pci-0000_2f_00.4.iec958-stereo
+pactl set-default-sink dolbylive
+dolbylive status
 ```
-
-The bootstrap installs `alsa-plugins-a52` and enables the service.

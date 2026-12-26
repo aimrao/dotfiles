@@ -204,7 +204,7 @@ log "Installing multimedia / audio packages"
 sudo dnf install -y \
     libva-utils \
     alsa-utils \
-    alsa-plugins-a52 \
+    pulseaudio-libs \
     pipewire \
     pipewire-alsa \
     pipewire-pulseaudio \
@@ -473,34 +473,9 @@ link_from_dotfiles \
     "$HOME/.claude/settings.json"
 
 # -------------------------------------------------------------------
-# Fedora-specific scripts
-# -------------------------------------------------------------------
+log "Installing DolbyLive"
+bash "$DOTFILES/bootstrap/dolbylive.sh"
 
-log "Installing Fedora-specific scripts"
-
-link_from_dotfiles \
-    "$DOTFILES/scripts/dolby51-pipewire.sh" \
-    "$HOME/.local/bin/dolby51-pipewire.sh"
-
-# -------------------------------------------------------------------
-# User systemd service
-# -------------------------------------------------------------------
-
-log "Installing user systemd services"
-
-if [[ -f "$DOTFILES/systemd/user/dolby51.service" ]]; then
-    link_from_dotfiles \
-        "$DOTFILES/systemd/user/dolby51.service" \
-        "$HOME/.config/systemd/user/dolby51.service"
-fi
-
-systemctl --user daemon-reload
-
-if [[ -f "$HOME/.config/systemd/user/dolby51.service" ]]; then
-    systemctl --user enable dolby51.service
-fi
-
-# -------------------------------------------------------------------
 # Validate local AI configuration
 # -------------------------------------------------------------------
 
