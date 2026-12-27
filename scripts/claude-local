@@ -1,9 +1,187 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/usr/bin/env python3
+"""Run Claude Code with per-turn reasoning for the local llama.cpp router."""
+import http.client
+import http.server
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import threading
 
-export ANTHROPIC_BASE_URL="http://127.0.0.1:8081"
-export ANTHROPIC_AUTH_TOKEN="local-ai"
-export ANTHROPIC_MODEL="Qwen3.6-35B-A3B-Q4_K_M"
-export CLAUDE_CODE_MAX_CONTEXT_TOKENS="65536"
+MODEL = 'Qwen3.6-35B-A3B-Q4_K_M'
+WINDOW = 131072
+THINKING_BUDGET = 4096
 
-exec claude --model "Qwen3.6-35B-A3B-Q4_K_M" "$@"
+
+def needs_thinking(messages):
+    messages = [m for m in messages if m.get("role") != "system"]
+    if not messages or messages[-1].get('role') != 'user':
+        return True
+    q = messages[-1].get('content', '')
+    if isinstance(q, list):
+        if any(b.get('type') != 'text' for b in q):
+            return True
+        q = '\n'.join(b['text'] for b in q)
+    q = re.sub(r'<system-reminder>.*?</system-reminder>', '', q, flags=re.S).strip().lower()
+    if q in ('hi', 'hi!', 'hello', 'hello!', 'hey', 'thanks', 'thanks!', 'thank you', 'thank you!', 'ping'):
+        return False
+    if '\n' in q:
+        return True
+    if len(q) < 160 and q.startswith(('reply with exactly:', 'repeat exactly:', 'echo exactly:')):
+        return False
+    return not (len(q) < 512 and q.startswith(('translate to english:', 'translate to hindi:', 'fix spelling:', 'uppercase:', 'lowercase:')))
+
+
+def apply_budget(data, think, remaining=WINDOW):
+    """Keep space for the answer and respect smaller caller limits."""
+    limit = min(data.get('max_tokens', 8192), remaining)
+    data['max_tokens'] = limit
+    requested = (data.get('thinking') or {}).get('budget_tokens')
+    if not isinstance(requested, int) or requested < 1:
+        requested = THINKING_BUDGET
+    budget = min(THINKING_BUDGET, requested, limit - min(256, limit // 2))
+    enabled = think and budget > 0
+    data.setdefault('chat_template_kwargs', {})['enable_thinking'] = enabled
+    if enabled:
+        data['thinking'] = {'type': 'enabled', 'budget_tokens': budget}
+    else:
+        data.pop('thinking', None)
+
+
+def count_input(body):
+    """Use the router's tokenizer and chat template, including tools and system text."""
+    conn = http.client.HTTPConnection('127.0.0.1', 8081, timeout=120)
+    try:
+        conn.request('POST', '/v1/messages/count_tokens', body,
+                     {'Content-Type': 'application/json', 'Authorization': 'Bearer local-ai'})
+        response = conn.getresponse()
+        if response.status != 200:
+            raise ValueError('Token counter unavailable')
+        return int(json.load(response)['input_tokens'])
+    finally:
+        conn.close()
+
+
+class Relay(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def forward(self):
+        token = self.server.token
+        if self.headers.get('Authorization') != 'Bearer ' + token and self.headers.get('x-api-key') != token:
+            return self.send_error(403)
+        if not self.path.startswith('/v1/') or self.headers.get('Transfer-Encoding'):
+            return self.send_error(400)
+        body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
+        if self.path.split('?')[0] == '/v1/messages' and body:
+            data = json.loads(body)
+            if data.get('model') == MODEL:
+                mode = self.server.mode
+                think = needs_thinking(data['messages']) if mode == 'auto' else mode == 'on'
+                apply_budget(data, think)
+                # Preserve the user's strict output contract in Claude's chat environment.
+                rule = ("When the user asks for only an answer or specifies a format, "
+                        "return exactly that result without explanation, preamble or Markdown fences. "
+                        "For JSON requests output raw valid JSON only.")
+                rule += (" For program output, trace the operations and preserve the language's "
+                         "exact default formatting, including delimiters and spaces.")
+                system = data.get('system') or []
+                if isinstance(system, str):
+                    data['system'] = system + '\n' + rule
+                else:
+                    data['system'] = system + [dict(type='text', text=rule)]
+                body = json.dumps(data).encode()
+                if len(body) >= 65536:
+                    try:
+                        used = count_input(body)
+                    except (OSError, ValueError, KeyError, http.client.HTTPException):
+                        return self.send_error(502, 'Cannot count local prompt tokens')
+                    if used >= WINDOW - 1:
+                        error = json.dumps({'type': 'error', 'error': {
+                            'type': 'invalid_request_error',
+                            'message': f'prompt is too long: {used} tokens > {WINDOW - 2} maximum'
+                        }}).encode()
+                        self.send_response(400)
+                        self.send_header('Content-Type', 'application/json')
+                        self.send_header('Content-Length', str(len(error)))
+                        self.end_headers()
+                        self.wfile.write(error)
+                        return
+                    apply_budget(data, think, WINDOW - used - 1)
+                    body = json.dumps(data).encode()
+        conn = http.client.HTTPConnection('127.0.0.1', 8081, timeout=1800)
+        try:
+            conn.request(self.command, self.path, body, {'Content-Type':'application/json','Authorization':'Bearer local-ai'})
+            r = conn.getresponse()
+            self.send_response(r.status)
+            self.send_header('Content-Type', r.getheader('Content-Type','application/json'))
+            self.send_header('Connection','close')
+            self.end_headers()
+            while chunk := r.read1(65536):
+                self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except OSError:
+            self.send_error(502,'Local llama.cpp unavailable. Run ai-start.')
+        finally:
+            conn.close()
+
+    do_GET = do_POST = forward
+
+
+def local_model_notice(line):
+    """Ignore only Claude Code's structured notice for this exact custom ID."""
+    prefix = b'[claude-code:unrecognized_model] '
+    if not line.startswith(prefix):
+        return False
+    try:
+        notice = json.loads(line[len(prefix):])
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(notice, dict) and notice.get('model') == MODEL
+
+
+def launch(args, env):
+    cmd = ['claude', '--model', MODEL, *args]
+    options = args[:args.index('--')] if '--' in args else args
+    # Keep the terminal attached for interactive sessions. Using modelOverrides
+    # instead changes Claude's native context and compaction thresholds.
+    if not {'-p', '--print'}.intersection(options) or env.get('QWEN_DIAGNOSTICS') == '1':
+        return subprocess.call(cmd, env=env)
+    with subprocess.Popen(cmd, env=env, stderr=subprocess.PIPE) as proc:
+        try:
+            for line in proc.stderr:
+                if not local_model_notice(line):
+                    sys.stderr.buffer.write(line)
+                    sys.stderr.buffer.flush()
+            return proc.wait()
+        except BaseException:
+            if proc.poll() is None:
+                proc.kill()
+            raise
+
+
+def main():
+    mode = os.getenv('QWEN_REASONING', 'auto')
+    if mode not in ('auto','on','off'):
+        sys.exit('QWEN_REASONING must be auto, on or off')
+    with http.server.ThreadingHTTPServer(('127.0.0.1',0),Relay) as server:
+        server.token = secrets.token_hex(32)
+        server.mode = mode
+        env = dict(os.environ, ANTHROPIC_BASE_URL=f'http://127.0.0.1:{server.server_port}',
+                   ANTHROPIC_AUTH_TOKEN=server.token, ANTHROPIC_MODEL=MODEL,
+                   CLAUDE_CODE_MAX_CONTEXT_TOKENS=str(WINDOW),
+                   # Let the local tokenizer decide when a custom model needs compaction.
+                   CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT='1',
+                   QWEN_LOCAL_RELAY=f'http://127.0.0.1:{server.server_port}')
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        try:
+            return launch(sys.argv[1:], env)
+        except KeyboardInterrupt:
+            return 130
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Non-destructive Fedora bootstrap. Leave existing compose files and MCP entries alone.
+set -euo pipefail
+src="$(dirname "$(dirname "$(readlink -f "$0")")")/searxng"
+target="$HOME/searxng"
+if [[ ${1:-} == --check ]]; then
+    exec python3 "$src/check.py"
+fi
+if [[ ${1:-} == --render ]]; then
+    target="${2:?supply an empty test directory}"
+elif [[ $# != 0 ]]; then
+    echo 'Usage: searxng-setup [--check | --render DIR]' >&2
+    exit 2
+fi
+if [[ ! -e "$target/docker-compose.yml" ]]; then
+    mkdir -p "$target/core-config"
+    python3 - "$src" "$target" <<'PY'
+from pathlib import Path
+import os,secrets,sys
+src,dest=map(Path,sys.argv[1:])
+f=dest/'core-config/settings.yml'
+if not f.exists():
+    with f.open('x') as out:
+        os.fchmod(out.fileno(),0o600)
+        out.write((src/'settings.yml.in').read_text().replace('__GENERATE_ON_INSTALL__',secrets.token_hex(32)))
+with (dest/'docker-compose.yml').open('x') as out:
+    out.write((src/'docker-compose.yml').read_text())
+PY
+else
+    echo 'Using existing SearXNG compose project unchanged.'
+fi
+if [[ ${1:-} == --render ]]; then exit 0; fi
+quadlet_dir="$HOME/.config/containers/systemd"
+mkdir -p "$quadlet_dir"
+for unit in searxng-valkey.container searxng-core.container; do
+    install -m 644 "$src/quadlet/$unit" "$quadlet_dir/$unit"
+done
+if ! podman network exists searxng_default; then
+    podman network create searxng_default >/dev/null
+fi
+# Remove legacy compose-managed containers only if not managed by systemd Quadlet.
+for name in searxng-core searxng-valkey; do
+    if podman container exists "$name" && ! podman inspect -f '{{index .Config.Labels "PODMAN_SYSTEMD_UNIT"}}' "$name" 2>/dev/null | grep -q .; then
+        podman rm -f "$name" >/dev/null
+    fi
+done
+systemctl --user daemon-reload
+loginctl enable-linger "$USER" 2>/dev/null || true
+systemctl --user start searxng-valkey.service searxng-core.service
+if ! python3 -c 'import json,pathlib,sys;p=pathlib.Path.home()/".claude.json";sys.exit(0 if p.exists() and "searxng" in json.loads(p.read_text()).get("mcpServers",{}) else 1)'; then
+    uv tool install --from 'git+https://github.com/88plug/searxng-mcp@908ad1747b3b4d39975793aa08381dbffd021c25' searxng-mcp
+    claude mcp add-json --scope user searxng - < "$src/mcp.json"
+fi
+curl -fsS --retry 12 --retry-connrefused --retry-all-errors --retry-delay 2 --max-time 8 http://127.0.0.1:8080/healthz
+echo 'SearXNG ready. Restart Claude Code for new MCP registrations.'

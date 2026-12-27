@@ -1,0 +1,9 @@
+{
+  "type": "stdio",
+  "command": "searxng-mcp",
+  "args": [],
+  "env": {
+    "SEARXNG_MCP_BASE_URL": "http://127.0.0.1:8080",
+    "SEARXNG_MCP_TRANSPORT": "stdio"
+  }
+}

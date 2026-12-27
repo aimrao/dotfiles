@@ -93,6 +93,10 @@ ai-stop && ai-start  # restart on the new llama-server build and presets
 
 ## Local AI
 
+Fedora bootstrap also sets up [SearXNG and Valkey](searxng/README.md) with Claude Code MCP. Verify with `searxng-setup --check`.
+
+Run `local-ai-tune auto` for the [Fedora Radeon benchmark](local-ai-tune/README.md). Preview downloads and test pairs with `local-ai-tune auto --dry-run`.
+
 Fedora only. `bootstrap/fedora.sh` builds llama.cpp, Podman runs Open WebUI,
 and the `ai-*` scripts download, start and stop everything.
 
@@ -111,14 +115,14 @@ claude-local  # Claude Code on the local 35B model
   after switching models takes noticeably longer.
 
 [sanjaya](https://github.com/aimrao/sanjaya), a local photo/video organizer and
-reel maker, uses this API and these model ids: `Qwen3.5-9B-UD-Q4_K_XL` for bulk
+reel maker, selects `Qwen3.5-9B-UD-Q4_K_XL` for bulk
 tagging and `Qwen3.6-35B-A3B-Q4_K_M` for planning and critique.
 
 ### Models
 
 | Router model id          | Role                                                | Files in `~/AI/models`                                          | Runtime                                                                      |
 | ------------------------ | --------------------------------------------------- | --------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `Qwen3.6-35B-A3B-Q4_K_M` | Claude Code; director/critic (planning, critiques)  | `Qwen3.6-35B-A3B-Q4_K_M.gguf`, `Qwen3.6-35B-A3B-mmproj-F16.gguf` | 65536 ctx, 1 slot, q4_0 KV, Claude Code chat template, partial MoE CPU offload |
+| `Qwen3.6-35B-A3B-Q4_K_M` | Claude Code; director/critic (planning, critiques)  | `Qwen3.6-35B-A3B-Q4_K_M.gguf`, `Qwen3.6-35B-A3B-mmproj-F16.gguf` | 131072 ctx, 1 slot, q4_0 KV, Claude Code chat template, partial MoE CPU offload |
 | `Qwen3.5-9B-UD-Q4_K_XL`  | Fast bulk vision tagging (photos, contact sheets)   | `Qwen3.5-9B-UD-Q4_K_XL.gguf`, `Qwen3.5-9B-mmproj-F16.gguf`       | 65536 ctx over 4 slots (16384 each), q8_0 KV, sized to fit in VRAM, thinking off by default |
 
 Both models accept images and cap each image at 1024 tokens (about one
@@ -150,9 +154,14 @@ renames it per model.
   `HF_TOKEN` and `HF_ENDPOINT` are honoured.
 - `AI_DIR` (default `~/AI`) relocates the models, rendered presets, log and PID
   file for `ai-models`, `ai-start` and `ai-stop`.
-- `claude-local` points Claude Code at `http://127.0.0.1:8081` with a
-  65536-token context. `claude/settings.json` also adds the model to Claude
-  Code's model picker as "Local Qwen 3.6".
+- `claude-local` runs Claude Code with the local Qwen 35B preset. It uses Python 3 and a temporary authenticated loopback relay to the llama.cpp router at `127.0.0.1:8081`. The launcher sets `CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072`. The server enforces 131,072 tokens including prompts, tools, reasoning and output. Keep Qwen as a custom model without an Opus behavesAs mapping so /context and usage JSON reflect the local window. In print mode (-p or --print), the launcher filters only the structured unrecognized_model diagnostic naming this exact Qwen ID. QWEN_DIAGNOSTICS=1 restores it. Interactive sessions and native debug logs are unchanged. Avoid modelOverrides aliases for Qwen because they change the reported context window. Qwen preloads on router startup, reserving GPU memory earlier. Remove load-on-startup from the 35B preset to return to lazy loading. The relay exports its loopback address for the Obsidian and Claude-Mem startup hooks.
+- The default `QWEN_REASONING=auto` checks the latest turn. Greetings, thanks, short literal echoes and short single-line requests starting with `Translate to English:`, `Translate to Hindi:`, `Fix spelling:`, `Uppercase:` or `Lowercase:` skip reasoning. Other requests and tool results keep reasoning enabled. A formatting instruction asks for exact answers when requested. The relay does not log prompts.
+- Reasoning turns use at most 4,096 thinking tokens per model call. The relay honors lower requested budgets and keeps room for a final answer. This does not limit total answer length or the number of calls in a tool session.
+- Large requests (JSON at least 64 KiB) are counted by the local llama.cpp messages tokenizer after the template instructions are added. The relay limits output to the remaining window with one token of margin. Claude Code uses reactive compaction for this custom model, so a true overflow receives a prompt-too-long response. No input is silently cut by the relay.
+- For a standalone very large text input use `claude-local --bare -p --tools "" --system-prompt "You are a helpful assistant." < request.txt`. This optional minimal mode omits normal startup integrations. In a regular session, instructions, tool schemas, history and memory also consume context.
+
+- Run `QWEN_REASONING=on claude-local` or `QWEN_REASONING=off claude-local` to override routing for a session. Enabling reasoning allows the model to think. It can still answer directly. Start a fresh session after changing this launcher. Other llama.cpp clients are unaffected.
+- Run `python3 -B -m unittest discover -s tests -p 'test_local_*.py'` to check routing. `local-ai-tune bench --models current --backends preset --thinking 4096` tests the underlying model directly, bypassing the Claude CLI.
 
 ### How it is wired
 
@@ -275,3 +284,24 @@ dolbylive set target alsa_output.pci-0000_2f_00.4.iec958-stereo
 pactl set-default-sink dolbylive
 dolbylive status
 ```
+
+### Fedora shared memory
+
+With Claude-Mem hooks installed for each client, llama-server in ~/.local/bin,
+the hf CLI and an existing shared vault, run `scripts/claude-memory-setup`
+or use `SETUP_LOCAL_MEMORY=1` during bootstrap. This pins and verifies the
+Qwen3.5 2B Q5_K_M GGUF and routes Claude-Mem for all clients through a
+key-protected CPU service on loopback port 8082. Keys stay outside Git.
+Wait for queued work to finish before restarting Claude-Mem after a provider change.
+Restart Antigravity to pick up new hooks. The 35B server is only needed for chat.
+
+Every five minutes the user timer exports filtered Learned and Completed fields
+and up to two recent observation titles per unfinished session to
+`~/obsidian/30-Resources/Shared Chat Memory.md`. The exporter skips duplicate
+text and test projects. Review shared content before syncing sensitive projects.
+Fresh sessions receive up to three matching project entries. Matching uses
+directory names, so use distinct project names. Clients can send injected
+context to their own providers. This is selective recall, not a transcript backup.
+
+Check with `systemctl --user status claude-mem-inference.service claude-mem-vault.timer`.
+Run `systemctl --user start claude-mem-vault.service` to export immediately.

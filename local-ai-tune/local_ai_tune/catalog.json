@@ -1,0 +1,51 @@
+{
+  "mtp": {
+    "repo": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+    "rev": "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d",
+    "file": "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+    "size": 22853663008,
+    "sha": "55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1"
+  },
+  "9b": {
+    "repo": "unsloth/Qwen3.5-9B-GGUF",
+    "rev": "3885219b6810b007914f3a7950a8d1b469d598a5",
+    "file": "Qwen3.5-9B-Q5_K_M.gguf",
+    "size": 6577841376,
+    "sha": "dc2a39aef291f91a9116ad214058da0d86eb648743a124bd8c333787c4b9c91c"
+  },
+  "caldera": {
+    "repo": "yassinsolim/Qwen4-35B-A3B-Caldera",
+    "rev": "de932e8ec844d1f9bafbe58a927ca2dcc5096db8",
+    "file": "Qwen4-35B-A3B-STQ-3.000bpw-16GB.basalt",
+    "size": 28514016766,
+    "sha": "68764eee99973f03d2e5a1a52f89d29207b8abf6f7c2b84c7f9f8319d48b8703"
+  },
+  "iq3": {
+    "repo": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+    "rev": "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d",
+    "file": "Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf",
+    "size": 14069266720,
+    "sha": "36f9ec0e4c775f6efd3a61c1ea76f0875128469c3d012e3d9e2495a90e7a7150"
+  },
+  "gemma": {
+    "repo": "unsloth/gemma-4-12B-it-qat-GGUF",
+    "rev": "980b060c40a8539ac159e0501a3e0f66a6365af3",
+    "file": "gemma-4-12B-it-qat-UD-Q4_K_XL.gguf",
+    "size": 6716356800,
+    "sha": "90fd44e29e0d7cffeb0fd00dc73cfdab9ed0b0e95306ecf7821ea634c940c370"
+  },
+  "current": {
+    "repo": "lmstudio-community/Qwen3.6-35B-A3B-GGUF",
+    "rev": "68a34855558af61cbef0324d31f411be8a506b08",
+    "file": "Qwen3.6-35B-A3B-Q4_K_M.gguf",
+    "size": 21166757728,
+    "sha": "4ac6a06bce551257267f49ad2226f8671a22519ccc1a4dde9d5b433d1f2a410d"
+  },
+  "27b": {
+    "repo": "unsloth/Qwen3.8-27B-GGUF",
+    "rev": "main",
+    "file": "Qwen3.8-27B-UD-Q4_K_M.gguf",
+    "size": 16564259744,
+    "sha": "1bce504dfecd84153666928a41d8a66706f0158d3a317bc5196b72819d7dc529"
+  }
+}

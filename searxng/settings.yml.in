@@ -1,0 +1,8 @@
+use_default_settings: true
+search:
+  formats: [html, json]
+server:
+  secret_key: "__GENERATE_ON_INSTALL__"
+  image_proxy: true
+valkey:
+  url: valkey://valkey:6379/0

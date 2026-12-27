@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "local-ai-tune"
+version = "0.2.0"
+description = "Benchmark and optimize local AI runtimes for Claude Code under auto mode with strict guardrails"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+local-ai-tune = "local_ai_tune.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["local_ai_tune*"]
+
+[tool.setuptools.package-data]
+local_ai_tune = ["catalog.json"]

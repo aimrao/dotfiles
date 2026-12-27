@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")
+exec python3 -I -c 'import sys; sys.path.insert(0,sys.argv.pop(1)); from local_ai_tune.__main__ import main; main()' "$root/local-ai-tune" "$@"

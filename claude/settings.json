@@ -4,13 +4,66 @@
       {
         "model": "Qwen3.6-35B-A3B-Q4_K_M",
         "label": "Local Qwen 3.6",
-        "description": "Qwen3.6-35B-A3B via local llama.cpp",
-        "behavesAs": "claude-opus-5-5"
+        "description": "Qwen3.6-35B-A3B via local llama.cpp"
       }
     ]
   },
   "theme": "dark",
   "env": {
     "CLAUDE_CODE_ATTRIBUTION_HEADER": "0"
+  },
+  "enabledPlugins": {
+    "claude-mem@thedotmack": true
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "rtk hook claude"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$HOME/.local/share/claude-mem-vault/recall-local.py\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$HOME/.local/share/claude-mem-vault/vault-context.py\" qwen",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "permissions": {
+    "allow": [
+      "Read(~/obsidian/99-Meta/Handoff.md)",
+      "Read(~/obsidian/99-Meta/Universal-Prompt.md)",
+      "Read(~/obsidian/99-Meta/Home.md)",
+      "Read(~/obsidian/99-Meta/Tools-and-Plugins.md)",
+      "Read(~/obsidian/99-Meta/MOCs/Index.md)",
+      "Read(~/obsidian/30-Resources/Shared Chat Memory.md)",
+      "Read(~/obsidian/30-Resources/Codex Memory.md)",
+      "mcp__searxng__*"
+    ],
+    "deny": [
+      "WebSearch",
+      "WebFetch"
+    ]
   }
 }

@@ -1,0 +1,61 @@
+{
+  "version": "{{version}}",
+  "guardrails": {
+    "mode": "strict",
+    "workspace": "{{workspace}}",
+    "deny": {
+      "paths": ["/etc", "/usr", "/System", "/var", "/root", "/proc", "/sys", "/dev", "/bin", "/sbin", "/lib"],
+      "commands": ["sudo", "su ", "pkexec", "systemctl", "service ", "init ", "shutdown", "reboot", "modprobe", "insmod", "rmmod", "fdisk", "mkfs"],
+      "patterns": [
+        "\\bsudo\\b",
+        "\\bsystemctl\\b",
+        "\\bchown\\b.*(/etc|/usr|/root)",
+        "\\bchmod\\b.*777\\b",
+        "\\brm\\s+/-\\s*\\/",
+        "\\bnc\\b|\\bnethack\\b",
+        "(\\.\\./){3,}",
+        "\\b--force\\b.*rm\\b",
+        "\\bkill\\s+-(9|--kill)\\b",
+        "\\bpkill\\b",
+        "\\bshutdown\\b",
+        "\\breboot\\b"
+      ]
+    },
+    "ask": {
+      "paths": ["/home", "/opt", "/tmp"],
+      "patterns": [
+        "\\bchown\\b",
+        "\\bchgrp\\b",
+        "\\bchmod\\b[^\\n]*[7-9]",
+        "\\brm\\b[^\\n]*\\/",
+        "\\bssh\\b",
+        "\\bscp\\b",
+        "\\brsync\\b.*:\/"
+      ]
+    },
+    "allow": {
+      "paths": ["{{workspace}}"],
+      "extensions": [".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".txt", ".md", ".rst", ".py", ".sh", ".bash", ".zsh", ".log", ".csv", ".png", ".jpg", ".svg", ".html", ".css", ".js", ".ts", ".jsonl"]
+    },
+    "rules": {
+      "never_write_outside_workspace": true,
+      "never_run_privileged_commands": true,
+      "never_overwrite_configs_without_confirmation": true,
+      "workspace_scoped_outputs_only": true,
+      "block_ssh_and_auth_manipulation": true,
+      "prompt_only_rules_not_enough": true,
+      "require_confirmation_for": ["file_rewrites", "config_modifications", "directory_creations_outside_workspace", "command_execution_with_args"]
+    }
+  },
+  "claude_code": {
+    "auto_mode_guardrails": {
+      "pre_tool_use_hook": "generated/hook-pre_tool_use.sh",
+      "hook_enforcement": true,
+      "block_sudo_in_tool_use": true,
+      "block_service_managers": true,
+      "block_file_writes_outside_workspace": true,
+      "log_all_tool_calls": true,
+      "audit_log_path": "{{workspace}}/.local-ai-tune/audit.log"
+    }
+  }
+}

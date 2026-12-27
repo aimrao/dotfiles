@@ -16,7 +16,141 @@ WEBUI_CONTAINER="local-ai-webui"
 
 LLAMA_PORT=8081
 WEBUI_PORT=3000
+SEARXNG_PORT=8080
+MEMORY_PORT=8082
+CLAUDE_MEM_PORT=37700
 MODELS_MAX=1
+CHECK_ONLY=0
+
+if [[ ${1:-} == --check ]]; then
+    CHECK_ONLY=1
+elif [[ $# -gt 0 ]]; then
+    echo "Usage: ai-start [--check]" >&2
+    exit 2
+fi
+
+check_prerequisites() {
+    local failures=0
+    local keyfile="$HOME/.local/state/claude-mem-vault/inference.key"
+    local guard="$HOME/.local/share/claude-mem-vault/guard-provider.py"
+    local note="$HOME/obsidian/30-Resources/Shared Chat Memory.md"
+
+    echo "==> Checking prerequisites..."
+
+    local linger
+    linger="$(loginctl show-user "$USER" -p Linger --value 2>/dev/null || echo unknown)"
+    if [[ "$linger" == "yes" ]]; then
+        printf '    OK   user lingering: yes\n'
+    else
+        printf '    WARN user lingering: %s\n' "$linger"
+        if [[ "$CHECK_ONLY" -eq 0 ]]; then
+            loginctl enable-linger "$USER" 2>/dev/null || true
+        fi
+    fi
+
+    # SearXNG + Valkey (rootless Podman Quadlet)
+    for unit in searxng-valkey.service searxng-core.service; do
+        if systemctl --user is-active --quiet "$unit" 2>/dev/null; then
+            printf '    OK   %s: active\n' "$unit"
+        elif [[ "$CHECK_ONLY" -eq 0 ]]; then
+            printf '    START %s\n' "$unit"
+            systemctl --user start "$unit" || failures=$((failures + 1))
+        else
+            printf '    FAIL %s: inactive\n' "$unit"
+            failures=$((failures + 1))
+        fi
+    done
+    if curl -fsS --max-time 4 "http://127.0.0.1:${SEARXNG_PORT}/healthz" >/dev/null 2>&1; then
+        printf '    OK   SearXNG HTTP :%s/healthz\n' "$SEARXNG_PORT"
+    elif [[ "$CHECK_ONLY" -eq 0 ]] && curl -fsS --retry 10 --retry-connrefused --retry-all-errors --retry-delay 1 --max-time 4 "http://127.0.0.1:${SEARXNG_PORT}/healthz" >/dev/null 2>&1; then
+        printf '    OK   SearXNG HTTP :%s/healthz (started)\n' "$SEARXNG_PORT"
+    else
+        printf '    FAIL SearXNG HTTP :%s/healthz unreachable\n' "$SEARXNG_PORT"
+        failures=$((failures + 1))
+    fi
+
+    # Dedicated local CPU summarizer (Qwen 2B on :8082)
+    if systemctl --user is-active --quiet claude-mem-inference.service 2>/dev/null; then
+        printf '    OK   claude-mem-inference.service: active\n'
+    elif [[ "$CHECK_ONLY" -eq 0 ]]; then
+        printf '    START claude-mem-inference.service\n'
+        systemctl --user enable --now claude-mem-inference.service || failures=$((failures + 1))
+    else
+        printf '    FAIL claude-mem-inference.service: inactive\n'
+        failures=$((failures + 1))
+    fi
+    if [[ -r "$keyfile" ]] && curl -fsS --max-time 4 -H "Authorization: Bearer $(<"$keyfile")" "http://127.0.0.1:${MEMORY_PORT}/v1/models" 2>/dev/null | grep -q 'Qwen3.5-2B-Q5_K_M'; then
+        printf '    OK   Qwen 2B endpoint :%s (authenticated)\n' "$MEMORY_PORT"
+    else
+        printf '    FAIL Qwen 2B endpoint :%s unavailable or auth failed\n' "$MEMORY_PORT"
+        failures=$((failures + 1))
+    fi
+
+    # Provider guard and timers
+    if [[ -x "$guard" || -f "$guard" ]]; then
+        if [[ "$CHECK_ONLY" -eq 0 ]]; then
+            python3 "$guard" --ensure || failures=$((failures + 1))
+        fi
+        local guard_out
+        if guard_out="$(python3 "$guard" --check 2>&1)"; then
+            printf '    OK   provider guard: %s\n' "$guard_out"
+        else
+            printf '    FAIL provider guard: %s\n' "$guard_out"
+            failures=$((failures + 1))
+        fi
+    else
+        printf '    WARN provider guard not installed: %s\n' "$guard"
+    fi
+
+    for timer in claude-mem-guard.timer claude-mem-vault.timer; do
+        if systemctl --user is-active --quiet "$timer" 2>/dev/null; then
+            printf '    OK   %s: active\n' "$timer"
+        elif [[ "$CHECK_ONLY" -eq 0 ]]; then
+            printf '    START %s\n' "$timer"
+            systemctl --user enable --now "$timer" || failures=$((failures + 1))
+        else
+            printf '    FAIL %s: inactive\n' "$timer"
+            failures=$((failures + 1))
+        fi
+    done
+
+    # Claude-Mem worker health (no LLM call)
+    local cm_health
+    if cm_health="$(curl -fsS --max-time 4 "http://127.0.0.1:${CLAUDE_MEM_PORT}/api/health" 2>/dev/null)"; then
+        local cm_status cm_provider
+        cm_status="$(jq -r '.status // "unknown"' <<<"$cm_health" 2>/dev/null || echo unknown)"
+        cm_provider="$(jq -r '.ai.provider // "unknown"' <<<"$cm_health" 2>/dev/null || echo unknown)"
+        if [[ "$cm_status" == "ok" && "$cm_provider" == "openai-compatible" ]]; then
+            printf '    OK   Claude-Mem worker :%s (provider=%s)\n' "$CLAUDE_MEM_PORT" "$cm_provider"
+        else
+            printf '    FAIL Claude-Mem worker :%s (status=%s provider=%s)\n' "$CLAUDE_MEM_PORT" "$cm_status" "$cm_provider"
+            failures=$((failures + 1))
+        fi
+    else
+        printf '    FAIL Claude-Mem worker :%s unreachable\n' "$CLAUDE_MEM_PORT"
+        failures=$((failures + 1))
+    fi
+
+    # Observer health summary
+    if [[ -r "$HOME/.claude-mem/observer-health.json" ]]; then
+        local cf
+        cf="$(jq -r '.consecutiveFailures // 0' "$HOME/.claude-mem/observer-health.json" 2>/dev/null || echo '?')"
+        if [[ "$cf" == "0" ]]; then
+            printf '    OK   observer consecutiveFailures: 0\n'
+        else
+            printf '    WARN observer consecutiveFailures: %s\n' "$cf"
+        fi
+    fi
+
+    # Obsidian export freshness
+    if [[ -f "$note" ]]; then
+        local age_min
+        age_min=$(( ($(date +%s) - $(stat -c %Y "$note")) / 60 ))
+        printf '    OK   Obsidian export: updated %sm ago\n' "$age_min"
+    fi
+
+    return "$failures"
+}
 
 # Filled in by render_presets, used for the summary banner.
 PRESET_SUMMARY=""
@@ -119,6 +253,13 @@ router_pid() {
     # Router started outside ai-start, or by an older version without a PID file.
     pgrep -u "$(id -u)" -f -- '^[^ ]*llama-server .*--models-(dir|preset) ' | head -n1
 }
+
+if [[ "$CHECK_ONLY" -eq 1 ]]; then
+    check_prerequisites
+    exit $?
+fi
+
+check_prerequisites || echo "WARNING: One or more prerequisites reported issues; continuing startup..."
 
 echo "==> Checking models directory..."
 if [[ ! -d "$MODELS_DIR" ]]; then

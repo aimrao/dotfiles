@@ -1,0 +1,19 @@
+[Unit]
+Description=Local CPU inference for Claude-Mem
+StartLimitIntervalSec=120
+StartLimitBurst=4
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/llama-server --host 127.0.0.1 --port 8082 --api-key-file %h/.local/state/claude-mem-vault/inference.key --model %h/AI/memory/Qwen3.5-2B-Q5_K_M.gguf --alias Qwen3.5-2B-Q5_K_M --device none -ngl 0 --no-kv-offload --no-mmproj -t 3 -tb 4 -c 12288 -np 1 -ctk q8_0 -ctv q8_0 -fa on --poll 0 --poll-batch 0 --no-webui --reasoning off --jinja --sleep-idle-seconds 300 --cache-ram 512 --no-warmup
+Restart=on-failure
+RestartSec=5
+Nice=19
+CPUSchedulingPolicy=idle
+IOSchedulingClass=idle
+NoNewPrivileges=true
+PrivateTmp=true
+UMask=0077
+
+[Install]
+WantedBy=default.target

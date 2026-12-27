@@ -1,0 +1,29 @@
+[Unit]
+Description=Valkey cache for local SearXNG
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Container]
+ContainerName=searxng-valkey
+Image=docker.io/valkey/valkey@sha256:63acba13b60aa26caba528dd1db935fc635607daf043cd49f76162187059784c
+Exec=valkey-server --save 300 1 --save 60 1000 --loglevel warning
+Volume=searxng_valkey-data:/data
+Network=searxng_default
+NetworkAlias=valkey
+HealthCmd=valkey-cli ping
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=10s
+HealthOnFailure=kill
+Pull=never
+
+[Service]
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=90
+
+[Install]
+WantedBy=default.target

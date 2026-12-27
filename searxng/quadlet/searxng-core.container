@@ -1,0 +1,31 @@
+[Unit]
+Description=Local SearXNG metasearch service
+Requires=searxng-valkey.service
+After=network-online.target searxng-valkey.service
+Wants=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Container]
+ContainerName=searxng-core
+Image=docker.io/searxng/searxng@sha256:65fbc80818551d6709ec3e231a4c33fa10fa51102be750fae1cffa0f5d29103b
+PublishPort=127.0.0.1:8080:8080
+Volume=%h/searxng/core-config:/etc/searxng:Z
+Volume=searxng_core-data:/var/cache/searxng
+Network=searxng_default
+NetworkAlias=core
+HealthCmd=wget -qO- http://127.0.0.1:8080/healthz >/dev/null || exit 1
+HealthInterval=30s
+HealthTimeout=8s
+HealthRetries=3
+HealthStartPeriod=20s
+HealthOnFailure=kill
+Pull=never
+
+[Service]
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=120
+
+[Install]
+WantedBy=default.target

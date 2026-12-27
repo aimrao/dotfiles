@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Existing Claude-Mem installation required. Never copy a live settings file or key to git.
+set -euo pipefail
+root=$(dirname "$(dirname "$(readlink -f "$0")")")
+src="$root/claude/vault"
+dest="$HOME/.local/share/claude-mem-vault"
+units="$HOME/.config/systemd/user"
+models="$HOME/AI/memory"
+model=Qwen3.5-2B-Q5_K_M.gguf
+revision=f6d5376be1edb4d416d56da11e5397a961aca8ae
+digest=1885b3a9195f8cc09da9a7a7a75afdc1e8d5cbf9fc4a499c3961dddea37098ac
+if [[ ! -f "$HOME/.claude-mem/settings.json" || ! -x "$HOME/.local/bin/llama-server" ]]; then
+    echo 'Install Claude-Mem and llama-server before running this setup.' >&2
+    exit 1
+fi
+umask 077
+mkdir -p "$dest" "$units" "$models" "$HOME/.local/state/claude-mem-vault"
+if [[ ! -f "$models/$model" ]]; then
+    HF_HUB_DISABLE_IMPLICIT_TOKEN=1 hf download unsloth/Qwen3.5-2B-GGUF "$model" --revision "$revision" --local-dir "$models"
+fi
+echo "$digest  $models/$model" | sha256sum -c -
+backup=$(mktemp -d "$HOME/.local/state/claude-mem-vault/install-XXXXXXXX")
+for name in export.py guard-provider.py recall-local.py vault-context.py; do
+    if [[ -f "$dest/$name" ]]; then cp -p "$dest/$name" "$backup/"; fi
+    install -m700 "$src/$name" "$dest/$name"
+done
+for name in claude-mem-{inference.service,guard.service,guard.timer,vault.service,vault.timer}; do
+    if [[ -f "$units/$name" ]]; then cp -p "$units/$name" "$backup/"; fi
+    install -m644 "$root/systemd/user/$name" "$units/$name"
+done
+python3 "$src/configure-memory.py" --init
+python3 "$src/guard-provider.py" --init-policy
+systemctl --user daemon-reload
+systemctl --user enable --now claude-mem-inference.service
+python3 "$src/configure-memory.py"
+if [[ -f "$HOME/.gemini/config/plugins/claude-mem/hooks.json" ]]; then
+    python3 "$src/agy-vault.py"
+fi
+systemctl --user enable --now claude-mem-guard.timer claude-mem-vault.timer
+if [[ -f "$HOME/obsidian/30-Resources/Shared Chat Memory.md" ]]; then
+    systemctl --user start claude-mem-vault.service
+fi
+echo "Backup: $backup"
+echo 'If switching providers, run claude-mem restart once outstanding work has finished.'

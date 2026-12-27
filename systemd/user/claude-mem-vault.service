@@ -1,0 +1,8 @@
+[Unit]
+Description=Export filtered local Claude-Mem summaries to Obsidian
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.local/share/claude-mem-vault/export.py
+UMask=0077
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX

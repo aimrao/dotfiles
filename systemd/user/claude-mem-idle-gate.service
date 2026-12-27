@@ -1,0 +1,16 @@
+[Unit]
+Description=Throttle Claude-Mem CPU inference while local 35B LLM is active
+After=claude-mem-inference.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/.local/share/claude-mem-vault/idle-gate.py
+Restart=on-failure
+RestartSec=5
+Nice=15
+NoNewPrivileges=true
+PrivateTmp=true
+UMask=0077
+
+[Install]
+WantedBy=default.target

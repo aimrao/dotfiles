@@ -450,6 +450,8 @@ link_from_dotfiles \
 
 log "Installing local AI and Claude Code configuration"
 
+link_from_dotfiles "$DOTFILES/scripts/local-ai-tune" "$HOME/.local/bin/local-ai-tune"
+
 link_from_dotfiles \
     "$DOTFILES/scripts/ai-start" \
     "$HOME/.local/bin/ai-start"
@@ -471,6 +473,22 @@ link_from_dotfiles \
 link_from_dotfiles \
     "$DOTFILES/claude/settings.json" \
     "$HOME/.claude/settings.json"
+
+log "Installing local memory hook helpers"
+# Keep existing local memory customizations on upgrades.
+vault_hooks="$HOME/.local/share/claude-mem-vault"
+mkdir -p "$vault_hooks"
+for hook in export.py recall-local.py vault-context.py; do
+    if [[ ! -e "$vault_hooks/$hook" ]]; then
+        install -m 700 "$DOTFILES/claude/vault/$hook" "$vault_hooks/$hook"
+    fi
+done
+
+log "Configuring local SearXNG and Claude Code MCP"
+link_from_dotfiles "$DOTFILES/scripts/claude-memory-setup" "$HOME/.local/bin/claude-memory-setup"
+if [[ ${SETUP_LOCAL_MEMORY:-0} == 1 ]]; then "$HOME/.local/bin/claude-memory-setup"; fi
+link_from_dotfiles "$DOTFILES/scripts/searxng-setup" "$HOME/.local/bin/searxng-setup"
+"$HOME/.local/bin/searxng-setup"
 
 # -------------------------------------------------------------------
 log "Installing DolbyLive"
